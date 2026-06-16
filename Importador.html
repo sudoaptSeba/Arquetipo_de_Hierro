@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Importador de Rutinas PRO - Arquetipo V2</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #121212; color: #fff; padding: 2rem; }
+        .upload-box { border: 2px dashed #007bff; padding: 2rem; text-align: center; border-radius: 8px; background: #1e1e1e; }
+        button { padding: 1rem 2rem; background: #007bff; color: white; border: none; border-radius: 4px; font-weight: bold; cursor: pointer; margin-top: 1rem; }
+        pre { background: #2a2a2a; padding: 1rem; border-radius: 4px; overflow-x: auto; color: #00ff00; font-size: 0.85rem;}
+        .error-log { color: #ff4444; margin-top: 1rem; font-weight: bold;}
+        .success-log { color: #00C851; margin-top: 1rem; font-weight: bold;}
+        .warning-log { color: #ffbb33; margin-top: 1rem; font-weight: bold;}
+    </style>
+</head>
+<body>
+
+    <h2>Motor de Lectura de Excel a BD (Con Traducción RPC)</h2>
+    <div class="upload-box">
+        <p>Subí tu rutina exportada como CSV (Formato: Sebastian Perez - W1.B2)</p>
+        <input type="file" id="archivoCsv" accept=".csv">
+        <br>
+        <button id="btnProcesar">Escanear, Traducir y Extraer</button>
+    </div>
+
+    <div id="logEstado"></div>
+    
+    <h3>Respuesta del Servidor (Datos listos para la BD):</h3>
+    <pre id="outputJson">Esperando archivo...</pre>
+
+    <script>
+        // --- CONFIGURACIÓN DE SUPABASE ---
+        const SUPABASE_URL = 'https://vjdbtgvitefdktraxdiu.supabase.co'; 
+        const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZqZGJ0Z3ZpdGVmZGt0cmF4ZGl1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzNjEwMTEsImV4cCI6MjA5NjkzNzAxMX0.33bMKE__jlMI60HV8LCMqHTLBrOO78JtZbkppecw428';   
+        
+        const clienteSupabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        document.getElementById('btnProcesar').addEventListener('click', () => {
+            const fileInput = document.getElementById('archivoCsv');
+            const output = document.getElementById('outputJson');
+            const logEstado = document.getElementById('logEstado');
+            
+            output.innerText = "Procesando...";
+            logEstado.innerHTML = "";
+            logEstado.className = "";
+
+            if (fileInput.files.length === 0) {
+                logEstado.innerText = "Error: Subí el archivo CSV primero.";
+                logEstado.className = "error-log";
+                output.innerText = "";
+                return;
+            }
+
+            const file = fileInput.files[0];
+            const reader = new FileReader();
+
+            reader.onload = async function(evento) {
+                const textoCrudo = evento.target.result;
+                const lineas = textoCrudo.split('\n');
+                
+                const resultadoArray = [];
+                let diaActual = null;
+                let ejerciciosExtraidos = 0;
+
+                // 1. FASE DE PARSEO (Limpieza del CSV localmente)
+                for (let i = 0; i < lineas.length; i++) {
+                    const lineaActual = lineas[i].trim();
+                    if (lineaActual === "") continue;
+
+                    const columnas = lineaActual.split(',');
+
+                    if (columnas[0].toUpperCase().startsWith("DIA ") && columnas[0].length <= 6) {
+                        diaActual = columnas[0].trim();
+                        continue; 
+                    }
+
+                    if (columnas[0].toUpperCase().includes("EJERCICIO") || 
+                        columnas[0].toUpperCase().includes("MOVILIDAD") || 
+                        columnas[0].toUpperCase().includes("ENTRADA EN CALOR")) {
+                        continue;
+                    }
+
+                    const nombreEjercicio = columnas[0].trim();
+                    const seriesStr = columnas[3] ? columnas[3].trim() : "";
+                    const repsStr = columnas[4] ? columnas[4].trim() : "";
+                    
+                    if (nombreEjercicio !== "" && !isNaN(parseInt(seriesStr)) && !isNaN(parseInt(repsStr))) {
+                        
+                        let rpeExtraido = null;
+                        const intensidadStr = columnas[5] ? columnas[5].trim() : "";
+                        if (intensidadStr.includes("@")) {
+                            rpeExtraido = parseFloat(intensidadStr.replace("@", "").trim());
+                        }
+
+                        const bloqueSerie = {
+                            dia: diaActual,
+                            ejercicio_bruto: nombreEjercicio,
+                            series: parseInt(seriesStr),
+                            repeticiones: parseInt(repsStr),
+                            intensidad_rpe: rpeExtraido,
+                            carga_teorica: columnas[6] ? columnas[6].trim() : "",
+                            dificultad_percibida: columnas[10] ? columnas[10].trim() : ""
+                        };
+
+                        resultadoArray.push(bloqueSerie);
+                        ejerciciosExtraidos++;
+                    }
+                }
+
+                if (ejerciciosExtraidos === 0) {
+                    logEstado.innerText = "❌ No se encontró ningún ejercicio válido en el CSV.";
+                    logEstado.className = "error-log";
+                    output.innerText = "";
+                    return;
+                }
+
+                // 2. FASE DE COMUNICACIÓN CON EL BACKEND (RPC)
+                logEstado.innerHTML = `✅ Se extrajeron <b>${ejerciciosExtraidos}</b> ejercicios crudos.<br>⏳ Enviando al servidor para traducción...`;
+                logEstado.className = "warning-log"; // Color amarillo mientras carga
+
+                try {
+                    // 1. Llamada al servidor para traducir
+                    const { data: jsonTraducido, error: rpcError } = await clienteSupabase
+                        .rpc('procesar_traduccion_rutina', { rutina_cruda: resultadoArray });
+
+                    if (rpcError) throw rpcError;
+
+                    // 2. Mostrar resultado traducido y crear el botón de guardado
+                    logEstado.innerHTML = `✅ ¡Traducción Exitosa! Listo para inyectar en la base de datos.`;
+                    logEstado.className = "success-log";
+                    output.innerText = JSON.stringify(jsonTraducido, null, 4);
+
+                    // Crear botón dinámico para guardar
+                    const btnGuardar = document.createElement('button');
+                    btnGuardar.innerText = '💾 Guardar Rutina en Base de Datos';
+                    btnGuardar.style.backgroundColor = '#00C851';
+                    btnGuardar.style.marginTop = '1rem';
+                    
+                    btnGuardar.addEventListener('click', async () => {
+                        btnGuardar.disabled = true;
+                        btnGuardar.innerText = 'Guardando...';
+
+                        // Mapear el JSON al formato exacto de tu tabla series_ejecutadas
+                        const datosAInsertar = jsonTraducido.map(item => ({
+                            // Usamos un ID de sesión hardcodeado para la demo (idealmente viene del flujo anterior)
+                            sesion_id: 1, 
+                            ejercicio_id: item.ejercicio_id === 'null' ? null : item.ejercicio_id,
+                            ejercicio_raw: item.ejercicio_bruto,
+                            series: item.series,
+                            repeticiones: item.repeticiones,
+                            rpe_objetivo: item.intensidad_rpe,
+                            notas_entrenador: item.notas || null
+                        }));
+
+                        // Inyección masiva a Supabase
+                        const { error: insertError } = await clienteSupabase
+                            .from('series_ejecutadas')
+                            .insert(datosAInsertar);
+
+                        if (insertError) {
+                            alert('Error fatal al guardar: ' + insertError.message);
+                            btnGuardar.innerText = '❌ Error';
+                            return;
+                        }
+
+                        alert('¡BOOM! Rutina inyectada en la base de datos. El pipeline está completo.');
+                        btnGuardar.innerText = '✅ Guardado con éxito';
+                    });
+
+                    // Inyectar el botón abajo del log
+                    logEstado.appendChild(document.createElement('br'));
+                    logEstado.appendChild(btnGuardar);
+
+                } catch (error) {
+                    logEstado.innerHTML = `❌ Error del servidor (RPC): ${error.message}`;
+                    logEstado.className = "error-log";
+                    output.innerText = "Fallo en la comunicación con la base de datos.";
+                }
+            };
+
+            reader.readAsText(file);
+        });
+    </script>
+</body>
+</html>

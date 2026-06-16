@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard - Arquetipo de Hierro V2</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; background-color: #121212; color: #fff; display: flex; justify-content: center; padding: 2rem; }
+        .container { background: #1e1e1e; padding: 2rem; border-radius: 8px; width: 100%; max-width: 400px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+        .form-group { margin-bottom: 1.5rem; }
+        label { display: block; margin-bottom: 0.5rem; font-size: 0.9rem; color: #aaa; }
+        input[type="email"], input[type="password"] { width: 100%; padding: 0.75rem; border: 1px solid #333; border-radius: 4px; background: #2a2a2a; color: #fff; box-sizing: border-box; }
+        input[type="range"] { width: 100%; accent-color: #007bff; }
+        .range-values { display: flex; justify-content: space-between; font-size: 0.8rem; color: #888; margin-top: 0.25rem; }
+        button { width: 100%; padding: 1rem; background: #007bff; color: white; border: none; border-radius: 4px; font-weight: bold; cursor: pointer; margin-top: 1rem; }
+        button:hover { background: #0056b3; }
+        .error { color: #ff4444; font-size: 0.85rem; margin-top: 0.5rem; display: none; }
+        .success { color: #00C851; font-size: 0.85rem; margin-top: 0.5rem; display: none; }
+        .metric-value { font-weight: bold; color: #fff; float: right; }
+        
+        /* Ocultar el dashboard al inicio */
+        #dashboardPanel { display: none; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        
+        <div id="loginPanel">
+            <h2 style="margin-top: 0;">Iniciar Sesión</h2>
+            <form id="loginForm">
+                <div class="form-group">
+                    <label>Email</label>
+                    <input type="email" id="loginEmail" required>
+                </div>
+                <div class="form-group">
+                    <label>Contraseña</label>
+                    <input type="password" id="loginPassword" required>
+                </div>
+                <div id="loginError" class="error"></div>
+                <button type="submit" id="btnLogin">Entrar al Sistema</button>
+            </form>
+        </div>
+
+        <div id="dashboardPanel">
+            <h2 style="margin-top: 0;">Check-in Diario</h2>
+            <p style="font-size: 0.85rem; color: #aaa; margin-bottom: 2rem;">Ajustá las variables para calcular tu carga de hoy.</p>
+            
+            <form id="checkinForm">
+                <div class="form-group">
+                    <label>Calidad del Sueño <span id="valSueno" class="metric-value">3</span></label>
+                    <input type="range" id="sueno" min="1" max="5" value="3" oninput="document.getElementById('valSueno').innerText = this.value">
+                    <div class="range-values"><span>1 (Pésimo)</span><span>5 (Óptimo)</span></div>
+                </div>
+                
+                <div class="form-group">
+                    <label>Fatiga Muscular <span id="valFatiga" class="metric-value">3</span></label>
+                    <input type="range" id="fatiga" min="1" max="5" value="3" oninput="document.getElementById('valFatiga').innerText = this.value">
+                    <div class="range-values"><span>1 (Destruido)</span><span>5 (Fresco)</span></div>
+                </div>
+
+                <div class="form-group">
+                    <label>Estrés / Energía <span id="valEstres" class="metric-value">3</span></label>
+                    <input type="range" id="estres" min="1" max="5" value="3" oninput="document.getElementById('valEstres').innerText = this.value">
+                    <div class="range-values"><span>1 (Agotado)</span><span>5 (A tope)</span></div>
+                </div>
+
+                <div id="checkinError" class="error"></div>
+                <div id="checkinSuccess" class="success"></div>
+
+                <button type="submit" id="btnCalcular">Calcular Carga del Día</button>
+            </form>
+        </div>
+
+    </div>
+
+    <script>
+        // --- CONFIGURACIÓN DE SUPABASE ---
+        const SUPABASE_URL = 'https://vjdbtgvitefdktraxdiu.supabase.co'; 
+        const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZqZGJ0Z3ZpdGVmZGt0cmF4ZGl1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzNjEwMTEsImV4cCI6MjA5NjkzNzAxMX0.33bMKE__jlMI60HV8LCMqHTLBrOO78JtZbkppecw428';   
+        
+        const clienteSupabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        let usuarioActualId = null;
+
+        // LÓGICA DE LOGIN
+        document.getElementById('loginForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const btn = document.getElementById('btnLogin');
+            const errorDiv = document.getElementById('loginError');
+            btn.disabled = true;
+            btn.innerText = 'Verificando...';
+            errorDiv.style.display = 'none';
+
+            const email = document.getElementById('loginEmail').value;
+            const password = document.getElementById('loginPassword').value;
+
+            try {
+                const { data, error } = await clienteSupabase.auth.signInWithPassword({
+                    email: email,
+                    password: password
+                });
+
+                if (error) throw error;
+
+                // Si entra exitosamente, guardamos el ID y mostramos el dashboard
+                usuarioActualId = data.user.id;
+                document.getElementById('loginPanel').style.display = 'none';
+                document.getElementById('dashboardPanel').style.display = 'block';
+
+            } catch (error) {
+                errorDiv.innerText = 'Error: ' + error.message;
+                errorDiv.style.display = 'block';
+            } finally {
+                btn.disabled = false;
+                btn.innerText = 'Entrar al Sistema';
+            }
+        });
+
+        // LÓGICA DEL ALGORITMO Y CHECK-IN
+        document.getElementById('checkinForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const btn = document.getElementById('btnCalcular');
+            const errorDiv = document.getElementById('checkinError');
+            const successDiv = document.getElementById('checkinSuccess');
+            btn.disabled = true;
+            
+            const sueno = parseInt(document.getElementById('sueno').value);
+            const fatiga = parseInt(document.getElementById('fatiga').value);
+            const estres = parseInt(document.getElementById('estres').value);
+
+            // EL MOTOR MATEMÁTICO: FDA
+            let fdaRaw = 1.0 + ((sueno + fatiga + estres) - 12) / 30;
+            // Capar entre -10% (0.90) y +5% (1.05)
+            let fdaAcotado = Math.max(0.90, Math.min(1.05, fdaRaw));
+            let fdaFinal = parseFloat(fdaAcotado.toFixed(2));
+
+            try {
+                // Insertar en la base de datos
+                const { error } = await clienteSupabase
+                    .from('check_in_diario')
+                    .insert([{
+                        alumno_id: usuarioActualId,
+                        sueno: sueno,
+                        fatiga: fatiga,
+                        estres: estres,
+                        fda_calculado: fdaFinal
+                    }]);
+
+                if (error) {
+                    if (error.code === '23505') {
+                        throw new Error("Ya hiciste tu check-in hoy. No hagas trampa.");
+                    }
+                    throw error;
+                }
+
+                // Mostrar el resultado del algoritmo en pantalla
+                let porcentaje = Math.round((fdaFinal - 1) * 100);
+                let signo = porcentaje > 0 ? "+" : "";
+                successDiv.innerHTML = `Métrica guardada. Tu modificador de hoy es <b>${signo}${porcentaje}%</b> (FDA: ${fdaFinal}).`;
+                successDiv.style.display = 'block';
+                errorDiv.style.display = 'none';
+
+            } catch (error) {
+                errorDiv.innerText = 'Error: ' + error.message;
+                errorDiv.style.display = 'block';
+                successDiv.style.display = 'none';
+            } finally {
+                btn.disabled = false;
+            }
+        });
+    </script>
+</body>
+</html>

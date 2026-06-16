@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Arquetipo de Hierro - Auditoría en Vivo</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        :root { --bg: #0f1115; --card: #1a1d24; --accent: #00ff88; --danger: #ff4444; --warning: #ffcc00; --text: #ffffff; }
+        body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding-bottom: 2rem; }
+        .header { background: var(--card); padding: 1.5rem; text-align: center; border-bottom: 1px solid #2a2e39; }
+        .fda-panel, .audit-panel { background: #15181e; padding: 1rem; margin: 1rem; border-radius: 12px; border: 1px solid var(--accent); }
+        .ejercicio-card { background: var(--card); border-radius: 12px; padding: 1.2rem; margin: 1rem; border-left: 6px solid var(--accent); transition: 0.3s; }
+        .dato-box { background: #222630; padding: 0.5rem; border-radius: 8px; margin: 5px 0; font-size: 0.9rem; }
+        input { width: 50px; background: #2a2e39; border: none; color: white; padding: 5px; border-radius: 4px; text-align: center; }
+        .bar-container { background: #222; height: 15px; border-radius: 4px; overflow: hidden; margin: 5px 0 15px 0; }
+    </style>
+</head>
+<body>
+
+    <div class="header"><h1>Arquetipo <span>De Hierro</span></h1></div>
+
+    <div style="text-align: center; margin: 1rem;">
+        <div style="display:inline-block; width:60px; height:25px; border:2px solid #fff; border-radius:4px; padding:2px;">
+            <div id="battery-fill" style="width:0%; height:100%; background:var(--accent); transition:0.5s;"></div>
+        </div>
+        <div id="battery-text" style="font-size:0.8rem;">0% COMPLETADO</div>
+    </div>
+
+    <div class="fda-panel">
+        <input type="range" id="fdaSlider" min="0.7" max="1.1" step="0.05" value="1.0" style="width:100%">
+        <div id="fdaDisplay" style="text-align:center; color:var(--accent); font-weight:bold;">1.00x</div>
+    </div>
+
+    <div id="rutinaContenedor"></div>
+
+    <div class="audit-panel">
+        <h3>Auditoría de Intensidad (RPE Real vs Obj)</h3>
+        <div id="graficoAuditoria"></div>
+    </div>
+
+    <script>
+        const sbClient = supabase.createClient('https://vjdbtgvitefdktraxdiu.supabase.co', 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZqZGJ0Z3ZpdGVmZGt0cmF4ZGl1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzNjEwMTEsImV4cCI6MjA5NjkzNzAxMX0.33bMKE__jlMI60HV8LCMqHTLBrOO78JtZbkppecw428');
+        let rutinaActual = [];
+
+        // Función central de color
+        function getColor(diferencia) {
+            if (diferencia <= 1) return 'var(--accent)';
+            if (diferencia <= 2) return 'var(--warning)';
+            return 'var(--danger)';
+        }
+
+        async function cargarRutina() {
+            const { data } = await sbClient.from('series_ejecutadas').select('*').eq('sesion_id', 1).order('id');
+            rutinaActual = data;
+            renderizarRutina(1.0);
+        }
+
+        function renderizarRutina(fda) {
+            const container = document.getElementById('rutinaContenedor');
+            container.innerHTML = '';
+            rutinaActual.forEach(ej => {
+                const rpeAjustado = ej.rpe_objetivo ? (ej.rpe_objetivo * fda).toFixed(1) : '-';
+                container.innerHTML += `
+                    <div class="ejercicio-card" id="card-${ej.id}" style="border-left-color: ${ej.rpe_real ? getColor(Math.abs(ej.rpe_real - ej.rpe_objetivo)) : 'var(--accent)'}">
+                        <h3>${ej.ejercicio_raw}</h3>
+                        <div class="dato-box">Obj: ${ej.series}x${ej.repeticiones} @ ${rpeAjustado}</div>
+                        <input type="number" id="k-${ej.id}" value="${ej.kilos_reales || ''}" placeholder="KG"> / 
+                        <input type="number" id="r-${ej.id}" value="${ej.reps_reales || ''}" placeholder="REPS">
+                        <button onclick="registrarSerie(${ej.id}, ${ej.rpe_objetivo || 0})" style="width:100%; margin-top:10px; background:var(--accent); border:none; padding:8px; cursor:pointer;">REGISTRAR</button>
+                    </div>`;
+            });
+            renderizarGrafico();
+        }
+
+        async function registrarSerie(id, rpeObjetivo) {
+            const k = parseFloat(document.getElementById(`k-${id}`).value);
+            const r = parseInt(document.getElementById(`r-${id}`).value);
+            const rpeReal = parseFloat(prompt("¿RPE Real (1-10)?"));
+            
+            if (isNaN(k) || isNaN(r) || isNaN(rpeReal)) return;
+
+            const { error } = await sbClient.from('series_ejecutadas')
+                .update({ kilos_reales: k, reps_reales: r, completado: true, rpe_real: rpeReal })
+                .eq('id', id);
+
+            if (!error) {
+                const idx = rutinaActual.findIndex(e => e.id === id);
+                rutinaActual[idx] = { ...rutinaActual[idx], completado: true, kilos_reales: k, rpe_real: rpeReal };
+                
+                // Actualizar estilo de tarjeta al instante
+                document.getElementById(`card-${id}`).style.borderLeftColor = getColor(Math.abs(rpeReal - rpeObjetivo));
+                
+                actualizarBateria();
+                renderizarGrafico();
+            }
+        }
+
+        function renderizarGrafico() {
+            const cont = document.getElementById('graficoAuditoria');
+            cont.innerHTML = '';
+            rutinaActual.filter(e => e.completado && e.rpe_real).forEach(e => {
+                const diff = Math.abs(parseFloat(e.rpe_real) - parseFloat(e.rpe_objetivo));
+                cont.innerHTML += `<div style="font-size:0.7rem; margin-top:5px; display:flex; justify-content:space-between;">
+                    <span>${e.ejercicio_raw}</span> <span>Real: ${e.rpe_real} / Obj: ${e.rpe_objetivo}</span>
+                </div>
+                <div class="bar-container"><div style="width:${(e.rpe_real/10)*100}%; background:${getColor(diff)}; height:100%"></div></div>`;
+            });
+        }
+
+        function actualizarBateria() {
+            const pct = (rutinaActual.filter(e => e.completado).length / rutinaActual.length) * 100;
+            document.getElementById('battery-fill').style.width = pct + '%';
+            document.getElementById('battery-text').innerText = Math.round(pct) + "% COMPLETADO";
+        }
+
+        document.getElementById('fdaSlider').addEventListener('input', (e) => {
+            document.getElementById('fdaDisplay').innerText = parseFloat(e.target.value).toFixed(2) + 'x';
+            renderizarRutina(parseFloat(e.target.value));
+        });
+
+        cargarRutina();
+    </script>
+</body>
+</html>
